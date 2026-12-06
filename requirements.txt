@@ -6,4 +6,4 @@ langchain-text-splitters==0.2.4
 langsmith==0.1.147
 chromadb==0.5.3
 gradio==4.36.1
-pypdf==4.2.0
+pypdf==6.21.2
