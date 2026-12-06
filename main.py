@@ -1,12 +1,15 @@
 import os
 import subprocess
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import List, Tuple
 
 import gradio as gr
 
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import CharacterTextSplitter
-from langchain_community.vectorstores import Chroma
+from langchain_core.vectorstores import InMemoryVectorStore
 from langchain_community.embeddings import OllamaEmbeddings
 from langchain_community.chat_models import ChatOllama
 
@@ -19,13 +22,13 @@ from langsmith import traceable
 # ------------------------- CONFIG ------------------------- #
 
 PDF_PATH = "movies_trivia.pdf"
-CHROMA_DIR = "chroma_db"
-CHROMA_COLLECTION = "movie_trivia"
+VECTOR_CACHE_DIR = Path(".moviebot-cache")
+EMBEDDING_MODEL = "granite-embedding:latest"
 
 DEFAULT_MODEL = "mistral"  
 qa_chain: RetrievalQA | None = None
 chat_history = ChatMessageHistory()  
-vectorstore: Chroma | None = None
+vectorstore: InMemoryVectorStore | None = None
 AVAILABLE_MODELS: List[str] = []
 
 
@@ -77,30 +80,30 @@ def load_and_split_pdf(pdf_path: str):
 
 
 @traceable(
-    name="Create Chroma Vectorstore",
+    name="Load or build the movie vector index",
     run_type="tool",
-    tags=["moviebot", "setup", "chroma"],
+    tags=["moviebot", "setup"],
     metadata={"stage": "vectorstore"},
 )
-def create_vectorstore(chunks) -> Chroma:
-    embeddings = OllamaEmbeddings(model="granite-embedding:latest")
+def create_vectorstore(chunks) -> InMemoryVectorStore:
+    embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
+    fingerprint = sha256(EMBEDDING_MODEL.encode())
+    for chunk in chunks:
+        fingerprint.update(chunk.model_dump_json().encode())
+    cache_path = VECTOR_CACHE_DIR / f"{fingerprint.hexdigest()}.json"
+    if cache_path.is_file():
+        return InMemoryVectorStore.load(str(cache_path), embeddings)
 
-    if os.path.exists(CHROMA_DIR):
-        vectorstore = Chroma(
-            collection_name=CHROMA_COLLECTION,
-            persist_directory=CHROMA_DIR,
-            embedding_function=embeddings,
-        )
-    else:
-        vectorstore = Chroma.from_documents(
-            documents=chunks,
-            embedding=embeddings,
-            collection_name=CHROMA_COLLECTION,
-            persist_directory=CHROMA_DIR,
-        )
-        vectorstore.persist()
-
-    return vectorstore
+    index = InMemoryVectorStore.from_documents(chunks, embeddings)
+    VECTOR_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=VECTOR_CACHE_DIR, delete=False) as temp:
+        temporary_path = Path(temp.name)
+    try:
+        index.dump(str(temporary_path))
+        temporary_path.replace(cache_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    return index
 
 
 # ------------------------- LLM & RETRIEVAL QA ------------------------- #
@@ -110,7 +113,7 @@ def create_vectorstore(chunks) -> Chroma:
     run_type="chain",
     tags=["moviebot", "setup", "qa_chain"],
 )
-def build_qa_chain(vector: Chroma, model_name: str) -> RetrievalQA:
+def build_qa_chain(vector: InMemoryVectorStore, model_name: str) -> RetrievalQA:
     
     llm = ChatOllama(
         model=model_name,
@@ -367,7 +370,7 @@ def main():
     print("Loading and splitting PDF...")
     chunks = load_and_split_pdf(PDF_PATH)
 
-    print("Initializing Chroma vector store with granite embeddings...")
+    print("Initializing the movie vector index with granite embeddings...")
     vectorstore = create_vectorstore(chunks)
 
     print("Discovering available Ollama models...")

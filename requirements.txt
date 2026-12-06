@@ -4,6 +4,5 @@ langchain-core==0.3.86
 langchain-community==0.3.31
 langchain-text-splitters==0.3.11
 langsmith==0.4.60
-chromadb==0.5.3
 gradio==5.50.0
 pypdf==6.21.2
