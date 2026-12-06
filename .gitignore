@@ -10,3 +10,4 @@ __pycache__/
 .langsmith/
 langsmith.db
 chroma_db/
+.moviebot-cache/
